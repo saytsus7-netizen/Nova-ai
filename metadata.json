@@ -1,0 +1,6 @@
+{
+  "name": "Nova AI",
+  "description": "Multi-assistant AI studio for chat, images, animated videos, apps, games, and voice.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

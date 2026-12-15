@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">Nova AI</string>
+    <string name="welcome_title_prefix">Speak Freely,</string>
+    <string name="welcome_title_accent">Create Anything.</string>
+    <string name="welcome_subtitle">Chat, images, video, apps and games, made by a team of 23 AI assistants.</string>
+    <string name="get_started">Get Started</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="sign_in_subtitle">Sign in to sync your creations and chat history securely across devices.</string>
+    <string name="sign_out">Sign out</string>
+    <string name="ask_anything_hint">Ask anything…</string>
+    <string name="empty_chat_title">Ask anything</string>
+    <string name="empty_chat_subtitle">Your assistants will solve it, verify it, and save it safely.</string>
+    <string name="voice_chat_title">Voice Chat</string>
+    <string name="voice_tap_prompt">Tap the mic and speak.</string>
+    <string name="voice_type_hint">Speak with your mic, or type…</string>
+    <string name="close">Close</string>
+    <string name="read_aloud">Read aloud</string>
+    <string name="auto_read_label">Read answers aloud</string>
+</resources>

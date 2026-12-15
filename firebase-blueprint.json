@@ -1,0 +1,108 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated Nova AI user preferences and display metadata.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase user UID."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name shown in Home greeting."
+        },
+        "autoRead": {
+          "type": "boolean",
+          "description": "Whether Nova reads chat answers aloud automatically."
+        },
+        "voiceLang": {
+          "type": "string",
+          "enum": ["en-US", "hi-IN"],
+          "description": "Preferred speech recognition and TTS language tag."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "displayName", "createdAt", "updatedAt"]
+    },
+    "NovaRecord": {
+      "title": "NovaRecord",
+      "description": "A persisted user prompt, assistant response, execution trace, and optional studio artifact.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase user UID."
+        },
+        "department": {
+          "type": "string",
+          "enum": ["chat", "image", "video", "app", "game", "voice"],
+          "description": "Nova department that handled the request."
+        },
+        "prompt": {
+          "type": "string",
+          "description": "User input prompt."
+        },
+        "answer": {
+          "type": "string",
+          "description": "Final response text from the assistant pipeline."
+        },
+        "trace": {
+          "type": "array",
+          "description": "Ordered list of assistant trace steps."
+        },
+        "hasWarning": {
+          "type": "boolean",
+          "description": "True if checker assistants flagged remaining issues."
+        },
+        "artifactTitle": {
+          "type": "string",
+          "description": "Optional title for generated video, app, or game."
+        },
+        "artifactHtml": {
+          "type": "string",
+          "description": "Optional self-contained HTML artifact for apps, games, or animated videos."
+        },
+        "artifactExtra": {
+          "type": "string",
+          "description": "Optional supplementary artifact text such as video storyboard, prompt, or SVG logo."
+        },
+        "localImagePath": {
+          "type": "string",
+          "description": "Optional local app-private file path for a generated image."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the record was created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the record was updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "department", "prompt", "answer", "trace", "hasWarning", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user profile and voice/read-aloud preferences."
+    },
+    "/users/{userId}/records/{recordId}": {
+      "schema": { "$ref": "#/entities/NovaRecord" },
+      "description": "Per-user Nova AI conversation and studio creation history."
+    }
+  }
+}

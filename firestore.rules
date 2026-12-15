@@ -1,0 +1,116 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.userId.size() <= 128 &&
+             data.displayName is string &&
+             data.displayName.size() >= 1 &&
+             data.displayName.size() <= 60 &&
+             (!('autoRead' in data) || data.autoRead is bool) &&
+             (!('voiceLang' in data) || (data.voiceLang in ['en-US', 'hi-IN'])) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidNovaRecord(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.userId.size() <= 128 &&
+             data.department in ['chat', 'image', 'video', 'app', 'game', 'voice'] &&
+             data.prompt is string &&
+             data.prompt.size() >= 1 &&
+             data.prompt.size() <= 4000 &&
+             data.answer is string &&
+             data.answer.size() >= 1 &&
+             data.answer.size() <= 20000 &&
+             data.trace is list &&
+             data.trace.size() <= 20 &&
+             (data.trace.size() == 0 || data.trace[0] is string) &&
+             data.hasWarning is bool &&
+             (!('artifactTitle' in data) || (data.artifactTitle is string && data.artifactTitle.size() <= 120)) &&
+             (!('artifactHtml' in data) || (data.artifactHtml is string && data.artifactHtml.size() <= 250000)) &&
+             (!('artifactExtra' in data) || (data.artifactExtra is string && data.artifactExtra.size() <= 20000)) &&
+             (!('localImagePath' in data) || (data.localImagePath is string && data.localImagePath.size() <= 500)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isOwner(userId) && isValidId(userId);
+      allow list: if isSignedIn() && isOwner(userId);
+
+      allow create: if isSignedIn() &&
+                       isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'autoRead', 'voiceLang', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isSignedIn() &&
+                       isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'autoRead', 'voiceLang', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isOwner(userId) && isValidId(userId);
+
+      match /records/{recordId} {
+        allow get: if isSignedIn() && isOwner(userId) && isValidId(userId) && isValidId(recordId);
+        allow list: if isSignedIn() && isOwner(userId);
+
+        allow create: if isSignedIn() &&
+                         isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(recordId) &&
+                         incoming().keys().hasAll(['userId', 'department', 'prompt', 'answer', 'trace', 'hasWarning', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'department', 'prompt', 'answer', 'trace', 'hasWarning', 'artifactTitle', 'artifactHtml', 'artifactExtra', 'localImagePath', 'createdAt', 'updatedAt']) &&
+                         isValidNovaRecord(incoming());
+
+        allow update: if isSignedIn() &&
+                         isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(recordId) &&
+                         isValidNovaRecord(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['answer', 'trace', 'hasWarning', 'artifactTitle', 'artifactHtml', 'artifactExtra', 'localImagePath', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isOwner(userId) && isValidId(userId) && isValidId(recordId);
+      }
+    }
+  }
+}
