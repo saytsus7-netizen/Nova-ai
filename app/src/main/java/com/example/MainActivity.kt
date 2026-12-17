@@ -44,7 +44,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ai.NovaAiEngine
 import com.example.data.NovaDepartment
 import com.example.data.NovaRepository
-import com.example.firebase.configureAppCheck
 import com.example.firebase.signOut
 import com.example.ui.NovaScreen
 import com.example.ui.NovaViewModel
@@ -65,9 +64,6 @@ import com.google.firebase.firestore.FirebaseFirestore
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        // Configure App Check with launch intent before rendering UI, creating ViewModels, or calling Firebase.
-        configureAppCheck(this, intent)
 
         enableEdgeToEdge()
         setContent {

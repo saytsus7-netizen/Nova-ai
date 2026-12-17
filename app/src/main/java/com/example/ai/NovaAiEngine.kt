@@ -2,50 +2,28 @@ package com.example.ai
 
 import android.graphics.Bitmap
 import android.util.Log
-import com.google.firebase.Firebase
-import com.google.firebase.ai.GenerativeModel
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.Content
-import com.google.firebase.ai.type.ImagePart
-import com.google.firebase.ai.type.QuotaExceededException
-import com.google.firebase.ai.type.RequestTimeoutException
-import com.google.firebase.ai.type.ResponseModality
-import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.ServerException
-import com.google.firebase.ai.type.ThinkingLevel
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
-import com.google.firebase.ai.type.thinkingConfig
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 
 private const val TAG = "NovaAiEngine"
 private const val PRIMARY_MODEL = "gemini-4-hydrogen"
 private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
-private const val IMAGE_MODEL = "gemini-nano-banana-2.1"
+private const val SAFE_FALLBACK_MODEL = "gemini-2.5-flash"
 
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+private val IMAGE_MODELS = listOf(
+    "gemini-nano-banana-2.1",
+    "gemini-3.1-flash-image",
+    "gemini-2.5-flash-image"
+)
+
+private val TEXT_MODEL_CHAIN = listOf(
+    ModelAttempt(PRIMARY_MODEL, thinkingLevel = "LOW", timeoutMs = 30_000L),
+    ModelAttempt(FALLBACK_MODEL, thinkingLevel = "MINIMAL", timeoutMs = 40_000L),
+    ModelAttempt(SAFE_FALLBACK_MODEL, thinkingLevel = null, timeoutMs = 45_000L)
+)
+
 private const val IMAGE_TIMEOUT_MS = 60_000L
 private const val MAX_FIX_ROUNDS = 2
-
-private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
-private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
-private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
-    "unavailable",
-    "overloaded",
-    "high demand",
-    "resource exhausted",
-    "resource_exhausted",
-    "quota",
-    "rate limit",
-    "too many requests",
-    "deadline exceeded",
-)
 
 data class DepartmentJobResult(
     val answer: String,
@@ -70,130 +48,69 @@ data class VideoPlanResult(
     val videoPrompt: String
 )
 
-class NovaAiEngine {
+class NovaAiEngine(
+    private val client: GeminiDirectClient = GeminiDirectClient()
+) {
 
-    private val verdictSchema = Schema.obj(
-        properties = mapOf(
-            "ok" to Schema.boolean(description = "True if no problems or missing parts were found"),
-            "issues" to Schema.array(
-                items = Schema.string(),
-                description = "Concise list of concrete issues to fix, empty when ok is true"
-            )
+    private val verdictSchema: JSONObject = JSONObject()
+        .put("type", "OBJECT")
+        .put(
+            "properties",
+            JSONObject()
+                .put(
+                    "ok",
+                    JSONObject()
+                        .put("type", "BOOLEAN")
+                        .put("description", "True if no problems or missing parts were found")
+                )
+                .put(
+                    "issues",
+                    JSONObject()
+                        .put("type", "ARRAY")
+                        .put("items", JSONObject().put("type", "STRING"))
+                        .put("description", "Concise list of concrete issues to fix, empty when ok is true")
+                )
         )
-    )
+        .put("required", JSONArray().put("ok").put("issues"))
 
-    private val videoPlanSchema = Schema.obj(
-        properties = mapOf(
-            "title" to Schema.string(description = "Short title of the video"),
-            "storyboard" to Schema.string(description = "Scene-by-scene storyboard combining environment, objects, and characters"),
-            "video_prompt" to Schema.string(description = "One cohesive production prompt for rendering the video")
+    private val videoPlanSchema: JSONObject = JSONObject()
+        .put("type", "OBJECT")
+        .put(
+            "properties",
+            JSONObject()
+                .put(
+                    "title",
+                    JSONObject()
+                        .put("type", "STRING")
+                        .put("description", "Short title of the video")
+                )
+                .put(
+                    "storyboard",
+                    JSONObject()
+                        .put("type", "STRING")
+                        .put("description", "Scene-by-scene storyboard combining environment, objects, and characters")
+                )
+                .put(
+                    "video_prompt",
+                    JSONObject()
+                        .put("type", "STRING")
+                        .put("description", "One cohesive production prompt for rendering the video")
+                )
         )
-    )
-
-    private val imageModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = IMAGE_MODEL,
-            generationConfig = generationConfig {
-                responseModalities = listOf(ResponseModality.IMAGE)
-            }
-        )
-    }
-
-    private fun createTextModel(
-        modelName: String,
-        level: ThinkingLevel,
-        systemInstructionText: String,
-        maxTokens: Int = 4096
-    ): GenerativeModel = Firebase.ai.generativeModel(
-        modelName = modelName,
-        systemInstruction = content { text(systemInstructionText) },
-        generationConfig = generationConfig {
-            maxOutputTokens = maxTokens
-            thinkingConfig = thinkingConfig {
-                thinkingLevel = level
-            }
-        }
-    )
-
-    private fun createJsonModel(
-        modelName: String,
-        level: ThinkingLevel,
-        systemInstructionText: String,
-        schema: Schema,
-        maxTokens: Int = 4096
-    ): GenerativeModel = Firebase.ai.generativeModel(
-        modelName = modelName,
-        systemInstruction = content { text(systemInstructionText) },
-        generationConfig = generationConfig {
-            responseMimeType = "application/json"
-            responseSchema = schema
-            maxOutputTokens = maxTokens
-            thinkingConfig = thinkingConfig {
-                thinkingLevel = level
-            }
-        }
-    )
-
-    private fun isTransientAiFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) {
-            return true
-        }
-        if (e is ServerException) {
-            val message = e.message.orEmpty().lowercase()
-            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
-                return false
-            }
-            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
-                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
-        }
-        return false
-    }
-
-    private suspend fun <T> runWithFallback(
-        primary: GenerativeModel,
-        fallback: GenerativeModel,
-        block: suspend (GenerativeModel) -> T
-    ): T {
-        try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) {
-                throw e
-            }
-            Log.w(TAG, "Primary model hit transient error; falling back", e)
-        }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
-    }
+        .put("required", JSONArray().put("title").put("storyboard").put("video_prompt"))
 
     private suspend fun askText(
         systemPrompt: String,
-        promptContent: Content,
+        parts: List<GeminiPart>,
         maxTokens: Int = 4096,
         onPartialText: ((String) -> Unit)? = null
-    ): String {
-        val primary = createTextModel(PRIMARY_MODEL, ThinkingLevel.LOW, systemPrompt, maxTokens)
-        val fallback = createTextModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, systemPrompt, maxTokens)
-        val result = runWithFallback(primary, fallback) { model ->
-            val buffer = StringBuilder()
-            model.generateContentStream(promptContent).collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) {
-                    buffer.append(delta)
-                    onPartialText?.invoke(buffer.toString())
-                }
-            }
-            buffer.toString().trim()
-        }
-        if (result.isBlank()) {
-            throw IllegalStateException("The model returned an empty response. Please try again.")
-        }
-        return result
-    }
+    ): String = client.streamTextWithFallback(
+        models = TEXT_MODEL_CHAIN,
+        systemPrompt = systemPrompt,
+        parts = parts,
+        maxOutputTokens = maxTokens,
+        onPartialText = onPartialText
+    )
 
     private suspend fun askText(
         systemPrompt: String,
@@ -202,11 +119,11 @@ class NovaAiEngine {
         maxTokens: Int = 4096,
         onPartialText: ((String) -> Unit)? = null
     ): String {
-        val promptContent = content {
-            images.forEach { bmp -> image(scaleBitmapForUpload(bmp)) }
-            text(promptText)
+        val parts = buildList {
+            images.forEach { add(GeminiDirectClient.bitmapToInlinePart(it)) }
+            add(GeminiPart.Text(promptText))
         }
-        return askText(systemPrompt, promptContent, maxTokens, onPartialText)
+        return askText(systemPrompt, parts, maxTokens, onPartialText)
     }
 
     private suspend fun askVerdict(
@@ -214,19 +131,16 @@ class NovaAiEngine {
         promptText: String,
         images: List<Bitmap> = emptyList()
     ): VerdictResult {
-        val primary = createJsonModel(PRIMARY_MODEL, ThinkingLevel.LOW, systemPrompt, verdictSchema)
-        val fallback = createJsonModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, systemPrompt, verdictSchema)
-        val promptContent = content {
-            images.forEach { bmp -> image(scaleBitmapForUpload(bmp)) }
-            text(promptText)
+        val parts = buildList {
+            images.forEach { add(GeminiDirectClient.bitmapToInlinePart(it)) }
+            add(GeminiPart.Text(promptText))
         }
-        val rawJson = runWithFallback(primary, fallback) { model ->
-            val buffer = StringBuilder()
-            model.generateContentStream(promptContent).collect { chunk ->
-                buffer.append(chunk.text.orEmpty())
-            }
-            buffer.toString()
-        }
+        val rawJson = client.generateJsonWithFallback(
+            models = TEXT_MODEL_CHAIN,
+            systemPrompt = systemPrompt,
+            parts = parts,
+            responseSchema = verdictSchema
+        )
         if (rawJson.isBlank()) {
             return VerdictResult(ok = true, issues = emptyList())
         }
@@ -238,7 +152,9 @@ class NovaAiEngine {
                 (0 until arr.length()).mapNotNull { i ->
                     arr.optString(i)?.takeIf { it.isNotBlank() }
                 }
-            } else emptyList()
+            } else {
+                emptyList()
+            }
             if (ok) VerdictResult(true, emptyList())
             else VerdictResult(false, issues.ifEmpty { listOf("Unspecified quality issue") })
         } catch (e: Exception) {
@@ -248,15 +164,13 @@ class NovaAiEngine {
     }
 
     private suspend fun askVideoPlan(promptText: String): VideoPlanResult {
-        val primary = createJsonModel(PRIMARY_MODEL, ThinkingLevel.LOW, NovaPrompts.V5, videoPlanSchema, maxTokens = 6144)
-        val fallback = createJsonModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, NovaPrompts.V5, videoPlanSchema, maxTokens = 6144)
-        val rawJson = runWithFallback(primary, fallback) { model ->
-            val buffer = StringBuilder()
-            model.generateContentStream(promptText).collect { chunk ->
-                buffer.append(chunk.text.orEmpty())
-            }
-            buffer.toString()
-        }
+        val rawJson = client.generateJsonWithFallback(
+            models = TEXT_MODEL_CHAIN,
+            systemPrompt = NovaPrompts.V5,
+            parts = listOf(GeminiPart.Text(promptText)),
+            responseSchema = videoPlanSchema,
+            maxOutputTokens = 6144
+        )
         if (rawJson.isBlank()) {
             throw IllegalStateException("Video production assistant returned an empty plan.")
         }
@@ -273,6 +187,7 @@ class NovaAiEngine {
         history: List<Pair<String, String>>,
         onProgress: (stationIdx: Int, label: String, partialAnswer: String?) -> Unit
     ): DepartmentJobResult {
+        client.requireApiKey()
         val convo = buildString {
             history.takeLast(6).forEach { (u, a) ->
                 append("User: ").append(u).append('\n')
@@ -342,6 +257,7 @@ class NovaAiEngine {
         originalBitmap: Bitmap?,
         onProgress: (stationIdx: Int, label: String) -> Unit
     ): DepartmentJobResult {
+        client.requireApiKey()
         val trace = mutableListOf<String>()
         val lit = mutableSetOf(0)
 
@@ -365,20 +281,17 @@ class NovaAiEngine {
             }
 
             onProgress(0, if (round == 0) "Assistant 1 is generating the image" else "Assistant 1 is refining the image")
-            currentBitmap = withTimeout(IMAGE_TIMEOUT_MS) {
-                val inputContent = content {
-                    if (originalBitmap != null) {
-                        image(scaleBitmapForUpload(originalBitmap))
-                    }
-                    text(promptWithFixes)
+            val imageParts = buildList {
+                if (originalBitmap != null) {
+                    add(GeminiDirectClient.bitmapToInlinePart(originalBitmap))
                 }
-                val response = imageModel.generateContent(inputContent)
-                response.candidates.firstOrNull()
-                    ?.content?.parts
-                    ?.filterIsInstance<ImagePart>()
-                    ?.firstOrNull()
-                    ?.image
-            } ?: throw IllegalStateException("The image model returned no image.")
+                add(GeminiPart.Text(promptWithFixes))
+            }
+            currentBitmap = client.generateImageWithFallback(
+                models = IMAGE_MODELS,
+                parts = imageParts,
+                timeoutMs = IMAGE_TIMEOUT_MS
+            )
 
             val inspectList = listOfNotNull(originalBitmap, currentBitmap)
             val ctx = "User request: $requestText"
@@ -423,6 +336,7 @@ class NovaAiEngine {
         requestText: String,
         onProgress: (stationIdx: Int, label: String) -> Unit
     ): DepartmentJobResult {
+        client.requireApiKey()
         val trace = mutableListOf<String>()
         val lit = mutableSetOf<Int>()
 
@@ -487,6 +401,7 @@ class NovaAiEngine {
         requestText: String,
         onProgress: (stationIdx: Int, label: String) -> Unit
     ): DepartmentJobResult {
+        client.requireApiKey()
         val trace = mutableListOf<String>()
         val lit = mutableSetOf<Int>()
 
@@ -541,6 +456,7 @@ class NovaAiEngine {
         requestText: String,
         onProgress: (stationIdx: Int, label: String) -> Unit
     ): DepartmentJobResult {
+        client.requireApiKey()
         val trace = mutableListOf<String>()
         val lit = mutableSetOf<Int>()
 
@@ -595,11 +511,12 @@ class NovaAiEngine {
     }
 
     suspend fun transcribeAudio(wavBytes: ByteArray): String {
-        val promptContent = content {
-            inlineData(wavBytes, "audio/wav")
-            text("Transcribe this audio.")
-        }
-        val transcript = askText(NovaPrompts.TRANSCRIBE, promptContent, maxTokens = 1024)
+        client.requireApiKey()
+        val parts = listOf(
+            GeminiDirectClient.wavToInlinePart(wavBytes),
+            GeminiPart.Text("Transcribe this audio.")
+        )
+        val transcript = askText(NovaPrompts.TRANSCRIBE, parts, maxTokens = 1024)
         return if (transcript.startsWith("NO_SPEECH", ignoreCase = true)) "" else transcript.trim()
     }
 
@@ -607,6 +524,7 @@ class NovaAiEngine {
         message: String,
         history: List<Pair<String, String>>
     ): String {
+        client.requireApiKey()
         val convo = buildString {
             history.takeLast(4).forEach { (u, a) ->
                 append("User: ").append(u).append('\n')
@@ -711,15 +629,5 @@ class NovaAiEngine {
     private fun extractHtmlTitle(html: String): String? {
         val match = Regex("<title>([\\s\\S]*?)</title>", RegexOption.IGNORE_CASE).find(html)
         return match?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }?.take(80)
-    }
-
-    private fun scaleBitmapForUpload(bitmap: Bitmap, maxDim: Int = 1024): Bitmap {
-        val width = bitmap.width
-        val height = bitmap.height
-        if (width <= maxDim && height <= maxDim) return bitmap
-        val scale = maxDim.toFloat() / maxOf(width, height).toFloat()
-        val targetW = (width * scale).toInt().coerceAtLeast(1)
-        val targetH = (height * scale).toInt().coerceAtLeast(1)
-        return Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
     }
 }
